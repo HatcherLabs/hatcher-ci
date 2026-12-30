@@ -1,4 +1,4 @@
-import json, os, runpy, tempfile, unittest
+import contextlib, io, json, os, runpy, tempfile, unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +33,37 @@ class Tests(unittest.TestCase):
                 self.assertEqual(args[0],SHA)
                 return 'private test output'
         self.c['run_box']=box
+
+    def test_non_root_can_read_top_level_and_subcommand_help(self):
+        main=self.c['main']
+        for argv in (['--help'], ['add', '--help']):
+            with self.subTest(argv=argv):
+                output=io.StringIO()
+                with (
+                    patch.object(self.c['os'], 'getuid', return_value=1000),
+                    patch.object(self.c['sys'], 'argv', ['hatcher-ci', *argv]),
+                    contextlib.redirect_stdout(output),
+                ):
+                    with self.assertRaises(SystemExit) as exc:
+                        main()
+                self.assertEqual(exc.exception.code, 0)
+                self.assertIn('usage:', output.getvalue())
+                if argv[0]=='add':
+                    self.assertIn('usage: hatcher-ci add', output.getvalue())
+
+    def test_non_root_operational_command_still_requires_sudo_before_state_access(self):
+        for argv in (['status'], ['run', 'docs'], ['probe'], ['logs', 'docs']):
+            with (
+                self.subTest(argv=argv),
+                patch.object(self.c['os'], 'getuid', return_value=1000),
+                patch.object(self.c['sys'], 'argv', ['hatcher-ci', *argv]),
+                patch.object(Path, 'glob', side_effect=AssertionError('config enumerated before root check')),
+                patch.object(Path, 'read_text', side_effect=AssertionError('state/config read before root check')),
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    self.c['main']()
+                self.assertEqual(str(exc.exception), 'Run with sudo')
+                self.assertEqual(self.phases, [])
 
     def test_exact_commit_skips_then_rechecks(self):
         check=self.c['check']
