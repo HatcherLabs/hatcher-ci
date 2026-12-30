@@ -220,6 +220,18 @@ class Tests(unittest.TestCase):
         self.c["prune"](cache)
         self.assertFalse(file.exists())
 
+    def test_dashboard_card_without_receipt_is_pending_without_commit_link(self):
+        self.c["check"]("docs",False)
+        site=self.root/"web"
+        self.c["dashboard"](site,["docs","new-docs"])
+        page=(site/"index.html").read_text()
+        card=page.split('<h2>new-docs</h2>',1)[1].split('</section>',1)[0]
+        self.assertIn('<img src="new-docs.svg" alt="PENDING">',card)
+        self.assertNotIn('<a ',card)
+        badge=ET.parse(site/"new-docs.svg").getroot()
+        self.assertEqual(badge.get("aria-label"),"Hatcher CI PENDING")
+        self.assertFalse((self.c["STATE"]/"new-docs.json").exists())
+
     def test_pr_gate_exact_sha_and_isolation(self):
         cfg={"branch":"main","test":"npm test","pull_requests":"reviewed"}
         self.config.write_text(json.dumps(cfg))
