@@ -248,6 +248,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load(self.config)
 
+    def test_quoted_yaml_command_preserves_colon_and_hash_like_json(self):
+        command="echo build: #42"
+        self.config.write_text('\n  # operator comment\n\nbranch: main\ntest: "echo build: #42"\n\n')
+        load=self.c["load_config"]
+        yaml_config=load(self.config)
+        json_path=self.root/"equivalent.json"
+        json_path.write_text(json.dumps({"branch":"main","test":command}))
+        self.assertEqual(yaml_config["test"],command)
+        self.assertEqual(yaml_config,load(json_path))
+
     def test_alert_is_opt_in_and_deduplicated(self):
         notify=runpy.run_path("hatcher-ci-notify")["notify"]
         notify.__globals__["CACHE"]=self.p["CACHE"]
