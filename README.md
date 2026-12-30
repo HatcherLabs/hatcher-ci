@@ -24,7 +24,7 @@ Review the example [.hatcher-ci.yml](.hatcher-ci.yml) before importing it. Use a
 
 Polling samples the first 50 recently updated open PRs targeting the configured branch every 20 minutes, with up to three uncached attempts per project in each poll. Public API limits may delay checks. The command comes from operator configuration. Tests run without network access, mounts or credentials.
 
-The static dashboard and per-project SVG badges are generated under /var/lib/hatcher-ci/dashboard. To publish a subset, create a separate empty directory and run **sudo hatcher-ci dashboard --output /var/www/ci PROJECT OTHER** after each check. Serve only that directory. Badges describe the latest branch attempt. The dashboard keeps 500 attempts across the worker. Run history excludes commands and log output. Never serve the state directory.
+The static dashboard and per-project SVG badges are generated under /var/lib/hatcher-ci/dashboard. To publish a subset, create a separate empty directory and run **sudo hatcher-ci dashboard --output /var/www/ci PROJECT OTHER** after each check. Serve only that directory. Badges describe the latest branch attempt. The dashboard keeps 500 attempts across the worker. Run history shows elapsed time in seconds for the test phase (including failed tests), excluding polling and fetching. A dash indicates no recorded test duration, such as an older entry or a failure before testing. Run history excludes commands and log output. Never serve the state directory.
 
 ### Optional Telegram alerts
 

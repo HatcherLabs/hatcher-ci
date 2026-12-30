@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Small, sequential CI controller. Only the offline container executes project code."""
 import time
+from time import monotonic
 import argparse, datetime, fcntl, hashlib, json, os, re, resource, secrets, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -148,8 +149,11 @@ def record_run(project,record,pr=None):
     path=STATE/"runs"/"history.json"
     path.parent.mkdir(exist_ok=True)
     runs=read(path).get("runs",[])
-    runs.insert(0,dict(project=project,sha=record["sha"],result=record["result"],
-                       time=now(),pr=pr))
+    run=dict(project=project,sha=record["sha"],result=record["result"],
+             time=now(),pr=pr)
+    if "duration_seconds" in record:
+        run["duration_seconds"]=record["duration_seconds"]
+    runs.insert(0,run)
     # Results for delivery live in the independent outbox, never in this history.
     save(path,{"runs":runs[:500]})
 
@@ -189,7 +193,9 @@ def dashboard(dest,projects):
         label="PR #"+str(int(run["pr"])) if run.get("pr") else "Branch"
         state=html.escape(run["result"])
         date=html.escape(run["time"][:19].replace("T"," "))
-        rows.append(f'<tr><td>{date}</td><td>{project}</td><td>{label}</td><td>{link(project,run["sha"])}</td><td class="{state}">{state}</td></tr>')
+        elapsed=run.get("duration_seconds")
+        duration="—" if elapsed is None else f"{elapsed:.2f} s"
+        rows.append(f'<tr><td>{date}</td><td>{project}</td><td>{label}</td><td>{link(project,run["sha"])}</td><td class="{state}">{state}</td><td>{duration}</td></tr>')
     output("index.html",f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Hatcher CI · {owner_name}</title>
 <style>body{{font:16px/1.5 system-ui;background:#f4f7f8;color:#142c39;margin:4vh auto;padding:0 4%;max-width:1060px}}
@@ -200,7 +206,7 @@ img{{vertical-align:middle;display:block;margin-bottom:12px}}table{{border-colla
 td,th{{padding:10px;border-bottom:1px solid #e4ebed;font-variant-numeric:tabular-nums}}.PASS{{color:#126759}}.FAIL{{color:#ac222c}}</style>
 <header><strong>{owner_name} / Linux</strong><h1>Hatcher CI</h1>Latest branch checks · Updated {now()[:19].replace("T"," ")} UTC</header>
 <main>{''.join(cards)}</main><h2>Run history</h2><div tabindex="0" role="region" aria-label="Recent runs">
-<table><thead><tr><th>Finished (UTC)</th><th>Project</th><th>Source</th><th>Commit</th><th>Result</th></tr></thead>
+<table><thead><tr><th>Finished (UTC)</th><th>Project</th><th>Source</th><th>Commit</th><th>Result</th><th>Duration</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div><p>Only completed attempts are listed. A pass applies to the linked commit.</p></html>""")
 
 
@@ -306,7 +312,11 @@ def check(project,force,pr=None,expected=None):
             run_box('fetch',FETCH,(url,ref,sha),output_file=archive,timeout=90)
             if not 0<archive.tell()<96*1024*1024:
                 raise RuntimeError('Repository archive outside allowed size')
-            output=run_box('test',TEST,(sha,cfg['test']),input_file=archive,timeout=300)
+            started=monotonic()
+            try:
+                output=run_box('test',TEST,(sha,cfg['test']),input_file=archive,timeout=300)
+            finally:
+                record['duration_seconds']=monotonic()-started
         write(logfile,f'{project} {sha}\n'+output)
         record.update(result='PASS',action='test',tested=now())
         save(receipt,record)
@@ -327,7 +337,7 @@ def check(project,force,pr=None,expected=None):
         return False
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    p=argparse.ArgumentParser(prog='hatcher-ci',description=__doc__)
     commands=p.add_subparsers(dest='command',required=True)
     add=commands.add_parser('add',help='Register a public repository')
     add.add_argument('project',type=check_name)
