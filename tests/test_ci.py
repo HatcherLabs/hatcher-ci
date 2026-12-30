@@ -58,6 +58,67 @@ class Tests(unittest.TestCase):
         self.c['run_box']=box
         self.assertTrue(self.c['check']('docs',False))
 
+    def test_test_phase_duration_history_and_dashboard(self):
+        clock=[100.0]
+        self.c['monotonic']=lambda: clock[0]
+        original=self.c['run_box']
+        elapsed=[2.75,0.0,1.0]
+        def box(phase,*args,**kw):
+            if phase=='poll':
+                clock[0]+=11
+            elif phase=='fetch':
+                clock[0]+=23
+                if not elapsed:
+                    raise RuntimeError('fetch exit 2')
+            elif phase=='test':
+                clock[0]+=elapsed.pop(0)
+                if not elapsed:
+                    raise RuntimeError('test exit 2')
+            return original(phase,*args,**kw)
+        self.c['run_box']=box
+        check=self.c['check']
+        self.assertTrue(check('docs',False))
+        self.assertTrue(check('docs',False)) # skip is not another completed run
+        self.assertTrue(check('docs',True))
+        self.assertFalse(check('docs',True)) # failed test still measured
+        self.assertFalse(check('docs',True)) # failed fetch has no duration
+        history=self.c['STATE']/'runs'/'history.json'
+        runs=self.c['read'](history)['runs']
+        self.assertEqual(len(runs),4)
+        self.assertNotIn('duration_seconds',runs[0])
+        self.assertEqual([r['duration_seconds'] for r in runs[1:]], [1.0,0.0,2.75])
+        self.assertEqual([r['result'] for r in runs],['FAIL','FAIL','PASS','PASS'])
+        runs.append(dict(project='docs',sha=SHA,result='PASS',time='2026-01-01T00:00:00',pr=None))
+        self.c['save'](history,{'runs':runs})
+        site=self.root/'web'
+        self.c['dashboard'](site,['docs'])
+        page=(site/'index.html').read_text()
+        self.assertIn('<th>Duration</th>',page)
+        self.assertIn('<td>2.75 s</td>',page)
+        self.assertIn('<td>0.00 s</td>',page)
+        self.assertIn('<td class="FAIL">FAIL</td><td>1.00 s</td>',page)
+        self.assertIn('<td class="FAIL">FAIL</td><td>—</td>',page)
+        self.assertIn('<td class="PASS">PASS</td><td>—</td>',page)
+        data=json.loads(next(self.p['OUTBOX'].glob('*.json')).read_text())
+        self.assertEqual(set(data),{'project','sha','state'})
+
+    def test_pull_test_phase_duration(self):
+        self.c['monotonic']=iter([50.0,53.5]).__next__
+        self.c['list_pulls']=lambda *args:[[4,SHA,"outside/docs"]]
+        cfg={'branch':'main','test':'npm test','pull_requests':'all'}
+        self.config.write_text(json.dumps(cfg))
+        original=self.c['run_box']
+        def box(phase,script,args,**kw):
+            if phase=='poll':
+                return SHA+"\trefs/pull/4/head\n"
+            return original(phase,script,args,**kw)
+        self.c['run_box']=box
+        self.assertTrue(self.c['check_pulls']('docs',cfg,True))
+        runs=self.c['read'](self.c['STATE']/'runs'/'history.json')['runs']
+        self.assertEqual(len(runs),1)
+        self.assertEqual(runs[0]['pr'],4)
+        self.assertEqual(runs[0]['duration_seconds'],3.5)
+
     def test_invalid_repo_branch_and_owner(self):
         for name in ['../repo','org/repo','--help','repo ','']:
             with self.assertRaises(ValueError):
