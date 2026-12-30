@@ -215,6 +215,13 @@ class Tests(unittest.TestCase):
         self.c["prune"](cache)
         self.assertTrue(file.exists())
 
+        (cache/file.name).write_text("unconfirmed")
+        self.c["prune"](cache)
+        self.assertTrue(file.exists())
+        (cache/file.name).write_text("success")
+        self.c["prune"](cache)
+        self.assertFalse(file.exists())
+
     def test_dashboard_time_elements_preserve_utc_instants_and_display(self):
         current="2026-12-30T12:34:56+00:00"
         self.c["now"]=lambda:current
@@ -243,19 +250,13 @@ class Tests(unittest.TestCase):
                     self.current=None
         parser=TimeElements()
         parser.feed(page)
-        expected=[current,"2026-01-01T00:00:00+00:00",current,current]
+        expected=[current,current,"2026-01-01T00:00:00+00:00",current]
         self.assertEqual([v[0] for v in parser.values],expected)
         self.assertEqual([v[1] for v in parser.values],
-                         ["2026-12-30 12:34:56","2026-01-01 00:00:00",
-                          "2026-12-30 12:34:56","2026-12-30 12:34:56"])
+                         ["2026-12-30 12:34:56","2026-12-30 12:34:56",
+                          "2026-01-01 00:00:00","2026-12-30 12:34:56"])
         self.assertIn(' UTC</header>',page)
         self.assertIn('<th>Finished (UTC)</th><th>Project</th><th>Source</th>',page)
-        (cache/file.name).write_text("unconfirmed")
-        self.c["prune"](cache)
-        self.assertTrue(file.exists())
-        (cache/file.name).write_text("success")
-        self.c["prune"](cache)
-        self.assertFalse(file.exists())
 
     def test_pr_gate_exact_sha_and_isolation(self):
         cfg={"branch":"main","test":"npm test","pull_requests":"reviewed"}
