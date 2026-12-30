@@ -224,7 +224,7 @@ class Tests(unittest.TestCase):
     def test_dashboard_time_elements_preserve_utc_instants_and_display(self):
         current="2026-12-30T12:34:56+00:00"
         self.c["now"]=lambda:current
-        timestamps=[current,"2026-01-01T00:00:00","2026-12-30T14:34:56+02:00","<unknown>"]
+        timestamps=[current,"2026-01-01T00:00:00","2026-12-30T14:34:56+02:00","<unknown>","2026-01-01"]
         runs=[dict(project="docs",sha=SHA,result="PASS",time=t,pr=None) for t in timestamps]
         history=self.c["STATE"]/"runs"/"history.json"
         history.parent.mkdir()
@@ -256,6 +256,7 @@ class Tests(unittest.TestCase):
                           "2026-01-01 00:00:00","2026-12-30 12:34:56"])
         self.assertIn(' UTC</header>',page)
         self.assertIn('<td>&lt;unknown&gt;</td>',page)
+        self.assertIn('<td>2026-01-01</td>',page)
         self.assertIn('<th>Finished (UTC)</th><th>Project</th><th>Source</th>',page)
 
     def test_dashboard_keeps_history_when_utc_conversion_overflows(self):

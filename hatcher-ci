@@ -179,6 +179,9 @@ def dashboard(dest,projects):
             return "—"
         return f'<a href="https://github.com/{owner_name}/{project}/commit/{sha}">{sha[:9]}</a>'
     def time_element(value):
+        # fromisoformat assumes midnight for a date without a time.
+        if len(value)<=len("YYYY-MM-DD"):
+            return html.escape(value)
         try:
             stamp=datetime.datetime.fromisoformat(value)
             if stamp.tzinfo is None:
