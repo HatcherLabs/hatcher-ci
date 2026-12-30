@@ -277,6 +277,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(page.count('<td class="PASS">PASS</td>'),4)
         self.assertEqual(page.count('<time datetime='),3)
 
+    def test_dashboard_card_without_receipt_is_pending_without_commit_link(self):
+        self.c["check"]("docs",False)
+        site=self.root/"web"
+        self.c["dashboard"](site,["docs","new-docs"])
+        page=(site/"index.html").read_text()
+        card=page.split('<h2>new-docs</h2>',1)[1].split('</section>',1)[0]
+        self.assertIn('<img src="new-docs.svg" alt="PENDING">',card)
+        self.assertNotIn('<a ',card)
+        badge=ET.parse(site/"new-docs.svg").getroot()
+        self.assertEqual(badge.get("aria-label"),"Hatcher CI PENDING")
+        self.assertFalse((self.c["STATE"]/"new-docs.json").exists())
+
     def test_pr_gate_exact_sha_and_isolation(self):
         cfg={"branch":"main","test":"npm test","pull_requests":"reviewed"}
         self.config.write_text(json.dumps(cfg))
@@ -304,6 +316,16 @@ class Tests(unittest.TestCase):
         self.config.write_text("branch: main\ntest: exit 0\ntest: ignored\n")
         with self.assertRaises(ValueError):
             load(self.config)
+
+    def test_quoted_yaml_command_preserves_colon_and_hash_like_json(self):
+        command="echo build: #42"
+        self.config.write_text('\n  # operator comment\n\nbranch: main\ntest: "echo build: #42"\n\n')
+        load=self.c["load_config"]
+        yaml_config=load(self.config)
+        json_path=self.root/"equivalent.json"
+        json_path.write_text(json.dumps({"branch":"main","test":command}))
+        self.assertEqual(yaml_config["test"],command)
+        self.assertEqual(yaml_config,load(json_path))
 
     def test_alert_is_opt_in_and_deduplicated(self):
         notify=runpy.run_path("hatcher-ci-notify")["notify"]
