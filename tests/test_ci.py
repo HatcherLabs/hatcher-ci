@@ -52,14 +52,18 @@ class Tests(unittest.TestCase):
                     self.assertIn('usage: hatcher-ci add', output.getvalue())
 
     def test_non_root_operational_command_still_requires_sudo_before_state_access(self):
-        with (
-            patch.object(self.c['os'], 'getuid', return_value=1000),
-            patch.object(self.c['sys'], 'argv', ['hatcher-ci', 'status']),
-            patch.object(Path, 'read_text', side_effect=AssertionError('state/config read before root check')),
-        ):
-            with self.assertRaises(SystemExit) as exc:
-                self.c['main']()
-        self.assertEqual(str(exc.exception), 'Run with sudo')
+        for argv in (['status'], ['run', 'docs'], ['probe'], ['logs', 'docs']):
+            with (
+                self.subTest(argv=argv),
+                patch.object(self.c['os'], 'getuid', return_value=1000),
+                patch.object(self.c['sys'], 'argv', ['hatcher-ci', *argv]),
+                patch.object(Path, 'glob', side_effect=AssertionError('config enumerated before root check')),
+                patch.object(Path, 'read_text', side_effect=AssertionError('state/config read before root check')),
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    self.c['main']()
+                self.assertEqual(str(exc.exception), 'Run with sudo')
+                self.assertEqual(self.phases, [])
 
     def test_exact_commit_skips_then_rechecks(self):
         check=self.c['check']
