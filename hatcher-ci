@@ -327,9 +327,6 @@ def check(project,force,pr=None,expected=None):
         return False
 
 def main():
-    if os.getuid()!=0:
-        sys.exit('Run with sudo')
-    os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     commands=p.add_subparsers(dest='command',required=True)
     add=commands.add_parser('add',help='Register a public repository')
@@ -347,6 +344,12 @@ def main():
     commands.add_parser('probe')
     commands.add_parser('logs').add_argument('project',type=check_name)
     args=p.parse_args()
+    # Let argparse handle help (including subcommand help) before requiring
+    # elevated privileges. No configuration, state or Docker access happens
+    # until after this guard.
+    if os.getuid()!=0:
+        sys.exit('Run with sudo')
+    os.umask(0o077)
     if args.command=='probe':
         print(run_box('probe',PROBE),end='')
         return
