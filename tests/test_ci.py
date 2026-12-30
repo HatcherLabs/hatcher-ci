@@ -214,7 +214,6 @@ class Tests(unittest.TestCase):
         cache=self.p["CACHE"]
         self.c["prune"](cache)
         self.assertTrue(file.exists())
-
         (cache/file.name).write_text("unconfirmed")
         self.c["prune"](cache)
         self.assertTrue(file.exists())
@@ -225,7 +224,7 @@ class Tests(unittest.TestCase):
     def test_dashboard_time_elements_preserve_utc_instants_and_display(self):
         current="2026-12-30T12:34:56+00:00"
         self.c["now"]=lambda:current
-        timestamps=[current,"2026-01-01T00:00:00","2026-12-30T14:34:56+02:00"]
+        timestamps=[current,"2026-01-01T00:00:00","2026-12-30T14:34:56+02:00","<unknown>"]
         runs=[dict(project="docs",sha=SHA,result="PASS",time=t,pr=None) for t in timestamps]
         history=self.c["STATE"]/"runs"/"history.json"
         history.parent.mkdir()
@@ -256,6 +255,7 @@ class Tests(unittest.TestCase):
                          ["2026-12-30 12:34:56","2026-12-30 12:34:56",
                           "2026-01-01 00:00:00","2026-12-30 12:34:56"])
         self.assertIn(' UTC</header>',page)
+        self.assertIn('<td>&lt;unknown&gt;</td>',page)
         self.assertIn('<th>Finished (UTC)</th><th>Project</th><th>Source</th>',page)
 
     def test_pr_gate_exact_sha_and_isolation(self):
