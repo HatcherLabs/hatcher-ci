@@ -258,6 +258,23 @@ class Tests(unittest.TestCase):
         self.assertIn('<td>&lt;unknown&gt;</td>',page)
         self.assertIn('<th>Finished (UTC)</th><th>Project</th><th>Source</th>',page)
 
+    def test_dashboard_keeps_history_when_utc_conversion_overflows(self):
+        current="2026-12-30T12:34:56+00:00"
+        self.c["now"]=lambda:current
+        timestamps=["0001-01-01T00:00:00+01:00",current,"9999-12-31T23:59:59-01:00"]
+        history=self.c["STATE"]/"runs"/"history.json"
+        history.parent.mkdir()
+        runs=[dict(project="docs",sha=SHA,result="PASS",time=t,pr=None) for t in timestamps]
+        self.c["save"](history,{"runs":runs})
+        site=self.root/"web"
+        self.c["dashboard"](site,["docs"])
+        page=(site/"index.html").read_text()
+        self.assertIn('<td>0001-01-01 00:00:00</td>',page)
+        self.assertIn('<td>9999-12-31 23:59:59</td>',page)
+        self.assertIn(f'<td><time datetime="{current}">2026-12-30 12:34:56</time></td>',page)
+        self.assertEqual(page.count('<td class="PASS">PASS</td>'),3)
+        self.assertEqual(page.count('<time datetime='),2)
+
     def test_pr_gate_exact_sha_and_isolation(self):
         cfg={"branch":"main","test":"npm test","pull_requests":"reviewed"}
         self.config.write_text(json.dumps(cfg))
