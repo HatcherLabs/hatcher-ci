@@ -179,9 +179,10 @@ def dashboard(dest,projects):
             return "—"
         return f'<a href="https://github.com/{owner_name}/{project}/commit/{sha}">{sha[:9]}</a>'
     def time_element(value):
-        # fromisoformat assumes midnight for a date without a time.
-        if len(value)<=len("YYYY-MM-DD"):
-            return html.escape(value)
+        # Require a full timestamp so a date alone never implies midnight.
+        pattern=r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:[0-5]\d)?"
+        if not re.fullmatch(pattern,value):
+            return html.escape(value[:19].replace("T"," "))
         try:
             stamp=datetime.datetime.fromisoformat(value)
             if stamp.tzinfo is None:
@@ -190,7 +191,11 @@ def dashboard(dest,projects):
         except (ValueError,OverflowError):
             return html.escape(value[:19].replace("T"," "))
         display=stamp.isoformat(sep=" ",timespec="seconds")[:19]
-        return f'<time datetime="{stamp.isoformat()}">{display}</time>'
+        # HTML supports at most milliseconds. Do not invent a rounded instant.
+        if stamp.microsecond%1000:
+            return display
+        precision="milliseconds" if stamp.microsecond else "seconds"
+        return f'<time datetime="{stamp.isoformat(timespec=precision)}">{display}</time>'
     cards=[]
     for project in sorted(set(projects)):
         check_name(project)
