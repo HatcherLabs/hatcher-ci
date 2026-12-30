@@ -181,11 +181,11 @@ def dashboard(dest,projects):
     def time_element(value):
         try:
             stamp=datetime.datetime.fromisoformat(value)
-        except ValueError:
+            if stamp.tzinfo is None:
+                stamp=stamp.replace(tzinfo=datetime.timezone.utc)
+            stamp=stamp.astimezone(datetime.timezone.utc)
+        except (ValueError,OverflowError):
             return html.escape(value[:19].replace("T"," "))
-        if stamp.tzinfo is None:
-            stamp=stamp.replace(tzinfo=datetime.timezone.utc)
-        stamp=stamp.astimezone(datetime.timezone.utc)
         display=stamp.strftime("%Y-%m-%d %H:%M:%S")
         return f'<time datetime="{stamp.isoformat()}">{display}</time>'
     cards=[]
