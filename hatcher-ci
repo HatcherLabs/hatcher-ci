@@ -186,7 +186,7 @@ def dashboard(dest,projects):
             stamp=stamp.astimezone(datetime.timezone.utc)
         except (ValueError,OverflowError):
             return html.escape(value[:19].replace("T"," "))
-        display=stamp.strftime("%Y-%m-%d %H:%M:%S")
+        display=stamp.isoformat(sep=" ",timespec="seconds")[:19]
         return f'<time datetime="{stamp.isoformat()}">{display}</time>'
     cards=[]
     for project in sorted(set(projects)):
