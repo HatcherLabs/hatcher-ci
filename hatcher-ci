@@ -214,6 +214,7 @@ def dashboard(dest,projects):
         elapsed=run.get("duration_seconds")
         duration="—" if elapsed is None else f"{elapsed:.2f} s"
         rows.append(f'<tr><td>{date}</td><td>{project}</td><td>{label}</td><td>{link(project,run["sha"])}</td><td class="{state}">{state}</td><td>{duration}</td></tr>')
+    empty_message = "<p>No completed runs yet.</p>" if not rows else ""
     output("index.html",f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Hatcher CI · {owner_name}</title>
 <style>body{{font:16px/1.5 system-ui;background:#f4f7f8;color:#142c39;margin:4vh auto;padding:0 4%;max-width:1060px}}
@@ -225,7 +226,7 @@ td,th{{padding:10px;border-bottom:1px solid #e4ebed;font-variant-numeric:tabular
 <header><strong>{owner_name} / Linux</strong><h1>Hatcher CI</h1>Latest branch checks · Updated {time_element(now())} UTC</header>
 <main>{''.join(cards)}</main><h2>Run history</h2><div tabindex="0" role="region" aria-label="Recent runs">
 <table><thead><tr><th>Finished (UTC)</th><th>Project</th><th>Source</th><th>Commit</th><th>Result</th><th>Duration</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table></div><p>Only completed attempts are listed. A pass applies to the linked commit.</p></html>""")
+<tbody>{''.join(rows)}</tbody></table>{empty_message}</div><p>Only completed attempts are listed. A pass applies to the linked commit.</p></html>""")
 
 
 def list_pulls(project,branch):

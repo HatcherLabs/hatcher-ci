@@ -221,6 +221,23 @@ class Tests(unittest.TestCase):
         self.c["prune"](cache)
         self.assertFalse(file.exists())
 
+    def test_dashboard_empty_filtered_history(self):
+        site=self.root/"web"
+        self.c["dashboard"](site,["docs"])
+        self.assertIn("No completed runs yet.",(site/"index.html").read_text())
+        history=self.c["STATE"]/"runs"/"history.json"
+        history.parent.mkdir(exist_ok=True)
+        runs=[dict(project="other",sha=SHA,result="PASS",time="2026-01-01T00:00:00+00:00",pr=None)]
+        self.c["save"](history,{"runs":runs})
+        self.c["dashboard"](site,["docs"])
+        page=(site/"index.html").read_text()
+        self.assertIn("No completed runs yet.",page)
+        self.assertNotIn("other",page)
+        runs.append(dict(project="docs",sha=SHA,result="PASS",time="2026-01-01T00:00:00+00:00",pr=None))
+        self.c["save"](history,{"runs":runs})
+        self.c["dashboard"](site,["docs"])
+        self.assertNotIn("No completed runs yet.",(site/"index.html").read_text())
+
     def test_dashboard_time_elements_preserve_utc_instants_and_display(self):
         current="2026-12-30T12:34:56+00:00"
         self.c["now"]=lambda:current
