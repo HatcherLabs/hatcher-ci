@@ -415,5 +415,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(messages),1)
         self.assertNotIn("sensitive",messages[0])
 
+    def test_demo_preserves_existing_output_directory_with_user_files(self):
+        dest = self.root/'existing'
+        dest.mkdir()
+        (dest/'index.html').write_bytes(b'<html>user-authored</html>')
+        (dest/'notes.txt').write_bytes(b'keep me\n')
+        before = {p.name: p.read_bytes() for p in dest.iterdir()}
+        self.c['OWNER_FILE'].unlink()
+        with patch('os.getuid', return_value=1000), patch('sys.argv', ['hatcher-ci','demo','--output',str(dest)]), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as exc:
+            self.c['main']()
+        self.assertIn('new directory', str(exc.exception))
+        after = {p.name: p.read_bytes() for p in dest.iterdir()}
+        self.assertEqual(after, before)
+        self.assertFalse(list(self.c['STATE'].iterdir()))
+        self.assertEqual(self.phases, [])
+
 if __name__=="__main__":
     unittest.main()
