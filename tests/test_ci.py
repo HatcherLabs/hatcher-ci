@@ -415,9 +415,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(messages),1)
         self.assertNotIn("sensitive",messages[0])
 
-if __name__=="__main__":
-    unittest.main()
-
     def test_demo_preserves_existing_output_directory_with_user_files(self):
         dest = self.root/'existing'
         dest.mkdir()
@@ -433,3 +430,6 @@ if __name__=="__main__":
         self.assertEqual(after, before)
         self.assertFalse(list(self.c['STATE'].iterdir()))
         self.assertEqual(self.phases, [])
+
+if __name__=="__main__":
+    unittest.main()
