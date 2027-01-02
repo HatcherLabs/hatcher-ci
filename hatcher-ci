@@ -74,14 +74,14 @@ def read(file):
 def save(file,record):
     write(file,json.dumps(record,indent=2,sort_keys=True)+'\n')
 
-def run_box(phase,script,args=(),input_file=None,output_file=None,timeout=60):
+def run_box(phase,script,args=(),input_file=None,output_file=None,timeout=60,project=None):
     network='none' if phase in ('test','probe') else 'bridge'
     name='hatcher-ci-'+phase+'-'+secrets.token_hex(10)
     cmd=[DOCKER,'run','--name='+name,'--label=hatcherlabs.ci=ephemeral','--network='+network,*FLAGS]
     if input_file is not None:
         cmd.append('-i')
         input_file.seek(0)
-    cmd.extend([IMAGE,'/bin/bash','-euo','pipefail','-c',script,'ci',*args])
+    cmd.extend([image_for(project),'/bin/bash','-euo','pipefail','-c',script,'ci',*args])
     def bound_output():
         cap=(96 if output_file is not None else 2)*1024*1024
         resource.setrlimit(resource.RLIMIT_FSIZE,(cap,cap))
@@ -143,6 +143,85 @@ def load_config(path):
     return validate(values)
 
 
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def image_for(project):
+    return IMAGE
+
+
+def policy_id(project,cfg):
+    return digest((image_for(project)+TEST+json.dumps(cfg,sort_keys=True)).encode())
+
+
+def note_path(project,sha,pr):
+    return STATE/'reviews'/project/(f'pr-{pr}' if pr else 'branch')/(sha+'.json')
+
+
+def attest(project,sha,pr,reviewer,diff,tree,config_commit=None):
+    """Local operator evidence only. This never grants permission to run a PR."""
+    if not re.fullmatch('[a-f0-9]{40}',sha) or (pr is not None and not 1<=pr<=999999999):
+        sys.exit('Use a full commit SHA and a valid pull request number')
+    if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}',reviewer):
+        sys.exit('Use a short reviewer handle')
+    cfg=validate(read(CONFIG/(project+'.json')))
+    def file_digest(path):
+        if not path.is_file() or not 0<path.stat().st_size<=16*1024*1024:
+            sys.exit('Provide a non-empty local file up to 16 MiB')
+        return digest(path.read_bytes())
+    note=dict(sha=sha,pr=pr,policy=policy_id(project,cfg),reviewer=reviewer,
+              reviewed_at=now(),diff=file_digest(diff))
+    if tree:
+        note['tree']=file_digest(tree)
+    if config_commit:
+        if not re.fullmatch('[a-f0-9]{40}',config_commit):
+            sys.exit('Use a full configuration commit SHA')
+        note['config_commit']=config_commit
+    path=note_path(project,sha,pr)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    save(path,note)
+
+
+def inputs_for(project,cfg,sha,pr):
+    # Collect trusted identifiers outside the checkout. Never interpret test output.
+    inputs=dict(image=image_for(project).split('sha256:')[-1],
+                config=digest(json.dumps(cfg,sort_keys=True).encode()),
+                runner=digest(Path(__file__).read_bytes()))
+    path=note_path(project,sha,pr)
+    note=read(path)
+    if (note.get('sha'),note.get('pr'),note.get('policy'))!=(sha,pr,policy_id(project,cfg)):
+        note={}
+    if note:
+        inputs['approval']=digest(json.dumps(note,sort_keys=True).encode())
+        inputs['diff']=note['diff']
+        for key in ('tree','config_commit'):
+            if key in note:
+                inputs[key]=note[key]
+    if pr and cfg.get('pull_requests')=='reviewed':
+        grant=CONFIG/f'{project}-pr-{pr}.approved'
+        if grant.exists() and grant.read_text().strip()==sha:
+            inputs['grant']=digest(sha.encode())
+    return inputs,note
+
+
+VERSIONS="""node --version || echo unknown
+npm --version || echo unknown
+python3 -c 'import platform; print(platform.python_version())' || echo unknown"""
+
+
+def tool_versions(project):
+    # The same immutable image, no network, repository, mount or credentials.
+    try:
+        lines=run_box('probe',VERSIONS,(),timeout=20,project=project).splitlines()
+    except (RuntimeError,OSError):
+        return {}
+    if len(lines)!=3:
+        return {}
+    return {name:value for name,value in zip(('node','npm','python'),lines)
+            if re.fullmatch(r'v?[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}',value)}
+
+
 def record_run(project,record,pr=None):
     if not record.get("sha"):
         return
@@ -153,6 +232,12 @@ def record_run(project,record,pr=None):
              time=now(),pr=pr)
     if "duration_seconds" in record:
         run["duration_seconds"]=record["duration_seconds"]
+    if 'inputs' in record:
+        run['inputs']=record['inputs']
+        run['fingerprint']=digest(json.dumps(run['inputs'],sort_keys=True).encode())
+        run['source_id']=digest(record['branch'].encode())
+        if record.get('review'):
+            run['review']=record['review']
     runs.insert(0,run)
     # Results for delivery live in the independent outbox, never in this history.
     save(path,{"runs":runs[:500]})
@@ -193,12 +278,20 @@ def demo(dest):
         projects = ['parser', 'web', 'worker']
         for i in range(24):
             project = projects[i % 3]
-            sha = f'{(1 if i == 4 else i):040x}'
+            sha = digest(str({4:1,7:1,5:2,12:9}.get(i,i)).encode())[:40]
             result = 'FAIL' if i in (2, 4, 9, 17) else 'PASS'
             run = dict(project=project, sha=sha, result=result,
                        time=f'2026-03-{24-i:02d}T12:00:00Z',
                        pr=42 if project == 'web' else None,
                        duration_seconds=1.5 + (i*7 % 13) / 2)
+            run['inputs']={'image':digest(b'image'),'node':'v24.11.0','npm':'11.6.1','python':'3.11.9',
+                           'runner':digest(b'runner'),'config':digest(b'config'),'tree':digest(b'tree')}
+            if i==1:
+                run['inputs'].update(approval=digest(b'approval'),diff=digest(b'patch'))
+            if i==9:
+                run['inputs'].update(image=digest(b'updated'),node='v24.12.0',tree=digest(b'resolved'))
+            if i==7:
+                run['result']='FAIL'
             runs.append(run)
             if i < len(projects):
                 save(source / (project+'.json'), run)
@@ -206,7 +299,155 @@ def demo(dest):
         dashboard(dest, projects, demo_source=source)
 
 
+FIELDS = {'image':'Container image','node':'Node.js','npm':'npm','python':'Python',
+          'tree':'Dependency tree','runner':'Runner code','config':'Configuration',
+          'config_commit':'Config commit','grant':'PR head approval','approval':'Review record','diff':'Reviewed diff'}
+
+
+def public_inputs(run):
+    """The dashboard never serializes a receipt, private note or command."""
+    data={}
+    for key in FIELDS:
+        value=run.get('inputs',{}).get(key)
+        pattern='[a-f0-9]{64}'
+        if key in ('node','npm','python'):
+            pattern=r'v?\d{1,5}\.\d{1,5}\.\d{1,5}'
+        if key=='config_commit':
+            pattern='[a-f0-9]{40}'
+        if isinstance(value,str) and re.fullmatch(pattern,value,re.ASCII):
+            data[key]=value
+    return data
+
+
+def comparison(groups):
+    import html
+    attempts=[]
+    for (project,pr,sha,_),runs in groups.items():
+        if len(runs)<2:
+            continue
+        items=[]
+        for run in reversed(runs):
+            data=public_inputs(run)
+            items.append(dict(result=run['result'],time=run['time'][:19].replace('T',' '),
+                              inputs=data,signature=digest(json.dumps(data,sort_keys=True).encode()) if data else ''))
+        if any(x['inputs'] for x in items):
+            attempts.append(dict(project=project,source=f'PR #{pr}' if pr else 'Branch',sha=sha,items=items))
+    if not attempts:
+        return ''
+    payload=html.escape(json.dumps([FIELDS,attempts],separators=(',',':')))
+    return f"""<section id="compare" data-history="{payload}" hidden>
+<header><h2>Compare attempts</h2><select id="revision" aria-label="Revision"></select></header>
+<p id="verdict" role="status"></p>
+<article class="pair"><b>Recorded input</b><label>Earlier run<select id="earlier"></select><small></small></label>
+<label>Later run<select id="later"></select><small></small></label></article>
+<article id="changes"></article>
+<footer><label><input id="all-fields" type="checkbox"> Show unchanged fields</label>
+<small>Only recorded inputs are compared. Missing values appear as a dash.</small></footer>
+</section>"""
+
+
+COMPARE_CSS = """
+#compare{margin:24px 0 32px;padding:clamp(16px,3vw,32px);background:#102e3a;color:#f5fbfb;border:0;border-radius:16px}
+#compare header,#compare footer{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+#compare h2{margin:0;font-size:clamp(23px,3vw,31px);letter-spacing:-.04em}
+#compare select{background:#193e4b;color:white;border:1px solid #547783;max-width:100%;font-size:15px;cursor:pointer}
+#compare label,#compare small{color:#c3d7dd;font-size:14px}
+#compare select:focus-visible,#compare input:focus-visible{outline:3px solid #febd5e;outline-offset:3px}
+#verdict{font-size:17px;margin:12px 0 18px;color:#95ebdb}
+#compare .pair{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:10px;margin-bottom:22px;padding:0 12px}
+#compare .pair label{min-width:0}
+#compare .pair b{align-self:end;color:#c3d7dd;font-size:14px}
+#compare .pair select{width:100%;font-size:18px;font-weight:650;margin:5px 0;padding:9px}
+#compare select[data-result=FAIL]{border-left:5px solid #ffa28f}
+#compare select[data-result=PASS]{border-left:5px solid #70ddbc}
+#compare .field{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:10px;padding:11px 12px;border-top:1px solid #34525f}
+#compare .field.changed{background:#214654}
+#compare .changed strong{color:#ffd283}
+#compare .value{font:15px ui-monospace,Consolas,monospace;overflow-wrap:anywhere;min-width:0}
+#compare footer{margin-top:16px}
+#compare input{display:inline;min-height:0;vertical-align:middle;accent-color:#70ddbc;width:17px;height:17px}
+#compare summary{cursor:pointer}
+#compare details[open] summary{margin-bottom:5px}
+@media(max-width:620px){
+ #compare .pair{grid-template-columns:1fr 1fr;padding:0}
+ #compare .pair b{display:none}
+ #compare .pair select{font-size:14px;padding:4px}
+ #compare .pair small{display:block;font-size:12px}
+ #compare .field{grid-template-columns:1fr 1fr}
+ #compare strong{grid-column:span 2}
+ #compare .value{font-size:13px}
+ #compare select{width:100%}
+}
+"""
+
+
 DASHBOARD_JS = """(() => {
+  const compare = document.querySelector('#compare');
+  if (compare) {
+    const [labels, groups] = JSON.parse(compare.dataset.history);
+    const pick = id => compare.querySelector('#' + id);
+    const revision = pick('revision'), a = pick('earlier'), b = pick('later');
+    let runs;
+    groups.forEach((g,i) => revision.add(new Option(
+      g.project + '  /  ' + g.source + '  /  ' + g.sha.slice(0,9), i)));
+    function selectGroup() {
+      const group = groups[revision.value];
+      revision.title = group.sha;
+      runs = group.items;
+      for (const select of [a,b]) {
+        select.replaceChildren();
+        runs.forEach((r,i) => select.add(new Option('#' + (i+1) + ' · ' + r.result, i)));
+      }
+      a.value = runs.length - 2;
+      b.value = runs.length - 1;
+    }
+    function cell(value) {
+      const code = document.createElement('article');
+      code.className = 'value';
+      if (value && value.length >= 40) {
+        const detail = document.createElement('details'), short = document.createElement('summary');
+        short.textContent = value.slice(0,10);
+        detail.append(short, value);
+        code.append(detail);
+      } else code.textContent = value || '—';
+      return code;
+    }
+    function paint() {
+      const prev = runs[a.value], next = runs[b.value];
+      for (const el of [a,b]) {
+        const r = runs[el.value];
+        el.dataset.result = r.result;
+        el.nextElementSibling.textContent = r.time + ' UTC · ' + (r.signature.slice(0,10) || 'No fingerprint');
+        for (const o of el.options) o.disabled = el === a ? +o.value >= +b.value : +o.value <= +a.value;
+      }
+      const fields = pick('changes');
+      fields.replaceChildren();
+      const comparable = prev.signature && next.signature;
+      let changed = 0;
+      for (const [key,label] of Object.entries(labels)) {
+        const before = prev.inputs[key], after = next.inputs[key];
+        const different = before !== after;
+        if (different) changed++;
+        if (!different && !pick('all-fields').checked) continue;
+        const row = document.createElement('article'), name = document.createElement('strong');
+        row.className = different ? 'field changed' : 'field';
+        name.textContent = label + (different ? '  Δ' : '');
+        row.append(name, cell(before), cell(after));
+        fields.append(row);
+      }
+      const outcome = prev.result === next.result ? 'Same outcome' : 'Different outcomes';
+      pick('verdict').textContent = !comparable ? 'Incomplete history. One or both runs lack a fingerprint.'
+        : changed ? outcome + ' · ' + changed + ' recorded field' + (changed === 1 ? '' : 's') + ' changed'
+        : outcome + ' · Same recorded inputs' + (prev.result !== next.result ? '. Investigate unrecorded factors.' : '');
+    }
+    compare.addEventListener('change', event => {
+      if (event.target === revision) selectGroup();
+      paint();
+    });
+    selectGroup();
+    paint();
+    compare.hidden = false;
+  }
   const panel = document.querySelector('#filters');
   const rows = [...document.querySelectorAll('tbody tr')];
   const chart = document.querySelector('#trend');
@@ -262,7 +503,7 @@ def dashboard(dest,projects,*,demo_source=None):
         if not re.fullmatch("[a-f0-9]{40}",sha or ""):
             return "—"
         if synthetic:
-            return sha[-9:]
+            return sha[:9]
         return f'<a href="https://github.com/{owner_name}/{project}/commit/{sha}">{sha[:9]}</a>'
     def time_element(value):
         # Require a full timestamp so a date alone never implies midnight.
@@ -292,11 +533,13 @@ def dashboard(dest,projects,*,demo_source=None):
         cards.append(f'<section><h2>{project}</h2>{icon} {link(project,receipt.get("sha"))}</section>')
     history = read(source/"runs"/"history.json").get("runs",[])
     outcomes = {}
+    groups = {}
     def revision(run):
-        return run["project"], run.get("pr"), run.get("sha")
+        return run["project"], run.get("pr"), run.get("sha"),run.get("source_id")
     for run in history:
         if run["project"] in projects and re.fullmatch('[a-f0-9]{40}',run.get('sha') or ''):
             outcomes.setdefault(revision(run),set()).add(run["result"])
+            groups.setdefault(revision(run),[]).append(run)
     mixed = {key: i for i,(key,results) in enumerate(outcomes.items(),1)
              if {'PASS','FAIL'} <= results}
     options = ''.join(f'<option>{name}</option>' for name in sorted(set(projects)))
@@ -336,8 +579,10 @@ button{{background:#126759;color:white;cursor:pointer}}#stats{{font-weight:600}}
 #trend:not([hidden]){{height:76px;margin:10px 0 24px;gap:4px;flex-wrap:nowrap;border-bottom:1px solid #acbfc3}}
 #trend span{{flex:1;max-width:32px;background:currentColor;border-radius:3px 3px 0 0}}
 mark{{background:#fff0c8;color:#654600;padding:2px 6px;border-radius:4px}}
+{COMPARE_CSS}
 </style>
-<header><strong>{owner_name} / Linux</strong><h1>Hatcher CI{' · Sample data' if synthetic else ''}</h1>Latest branch checks · Updated {time_element(now())} UTC</header>
+<header><strong>{'Sample data / Linux' if synthetic else owner_name+' / Linux'}</strong><h1>Hatcher CI</h1>{'Choose a revision to see what changed between runs.' if synthetic else 'Latest branch checks · Updated '+time_element(now())+' UTC'}</header>
+{comparison(groups)}
 <main>{''.join(cards)}</main><h2>Run history</h2>
 <form id="filters" hidden>
 <label>Project<select name="project"><option value="">All projects</option>{options}</select></label>
@@ -392,8 +637,10 @@ def check_pulls(project,cfg,force=False):
                 continue
         receipt=folder/(project+"-"+str(n)+".json")
         previous=read(receipt)
-        if not force and previous.get("sha")==sha and previous.get("result")=="PASS" and previous.get("policy")==hashlib.sha256((IMAGE+TEST+json.dumps(cfg,sort_keys=True)).encode()).hexdigest():
-            continue
+        if not force and previous.get("sha")==sha and previous.get("result")=="PASS":
+            inputs,_=inputs_for(project,cfg,sha,n)
+            if previous.get('key')==cache_key(owner(),project,sha,inputs):
+                continue
         results.append(check(project,force,n,sha))
         if len(results)>=3:
             break
@@ -422,6 +669,10 @@ def prune(cache=Path('/var/lib/hatcher-ci-published')):
             path.unlink()
 
 
+def cache_key(org,project,sha,inputs):
+    return digest(json.dumps([org,project,sha,inputs],sort_keys=True).encode())
+
+
 def check(project,force,pr=None,expected=None):
     config=CONFIG/(project+'.json')
     receipt=STATE/(project+'.json')
@@ -439,10 +690,9 @@ def check(project,force,pr=None,expected=None):
         sha,remote_ref=rev.strip().split()
         if not re.fullmatch('[0-9a-f]{40}',sha) or remote_ref!=ref or (pr and sha!=expected):
             raise RuntimeError('Invalid remote response')
-        key=hashlib.sha256((url+sha+IMAGE+TEST+json.dumps(cfg,sort_keys=True)).encode()).hexdigest()
-        record.update(sha=sha,key=key,branch=cfg['branch'],image=IMAGE)
-        if pr:
-            record["policy"]=hashlib.sha256((IMAGE+TEST+json.dumps(cfg,sort_keys=True)).encode()).hexdigest()
+        inputs,note=inputs_for(project,cfg,sha,pr)
+        key=cache_key(owner(),project,sha,inputs)
+        record.update(sha=sha,key=key,branch=cfg['branch'],image=image_for(project),inputs=inputs,review=note)
         if not force and previous.get('result')=='PASS' and previous.get('key')==key:
             previous.update(checked=now(),action='skip')
             save(receipt,previous)
@@ -455,9 +705,10 @@ def check(project,force,pr=None,expected=None):
             run_box('fetch',FETCH,(url,ref,sha),output_file=archive,timeout=90)
             if not 0<archive.tell()<96*1024*1024:
                 raise RuntimeError('Repository archive outside allowed size')
+            inputs.update(tool_versions(project))
             started=monotonic()
             try:
-                output=run_box('test',TEST,(sha,cfg['test']),input_file=archive,timeout=300)
+                output=run_box('test',TEST,(sha,cfg['test']),input_file=archive,timeout=300,project=project)
             finally:
                 record['duration_seconds']=monotonic()-started
         write(logfile,f'{project} {sha}\n'+output)
@@ -498,6 +749,14 @@ def main():
     commands.add_parser('status')
     commands.add_parser('probe')
     commands.add_parser('logs').add_argument('project',type=check_name)
+    evidence=commands.add_parser('attest',help='Record local review evidence for a revision')
+    evidence.add_argument('project',type=check_name)
+    evidence.add_argument('--sha',required=True)
+    evidence.add_argument('--pr',type=int)
+    evidence.add_argument('--reviewer',required=True)
+    evidence.add_argument('--diff',required=True,type=Path)
+    evidence.add_argument('--tree',type=Path)
+    evidence.add_argument('--config-commit')
     args=p.parse_args()
     if args.command=='doctor':
         if not doctor():
@@ -528,11 +787,20 @@ def main():
             print(name,r.get('result','PENDING'),r.get('sha') or '-',r.get('action','-'),
                   'checked='+r.get('checked','-'),'passed='+r.get('tested','-'),r.get('error',''))
         return
-    lock=open(STATE/'lock','a')
+    with open(STATE/'lock','a') as lock:
+        run_locked(args,projects,lock)
+
+
+def run_locked(args,projects,lock):
     try:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit('A check is already running')
+    if args.command=='attest':
+        if args.project not in projects:
+            sys.exit('Unknown project')
+        attest(args.project,args.sha,args.pr,args.reviewer,args.diff,args.tree,args.config_commit)
+        return
     if args.command=='add':
         path=CONFIG/(args.project+'.json')
         if path.exists():

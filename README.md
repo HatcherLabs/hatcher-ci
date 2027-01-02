@@ -12,9 +12,15 @@ No GitHub Actions runner, inbound webhook, database or GitHub credential is need
 
 [![Hatcher CI Linux status](https://hatcher.host/opensource/ci/hatcher-ci.svg)](https://hatcher.host/opensource/ci/)
 
-![The live dashboard with branch checks and individual run history](demo.gif)
+## Why did the same commit fail twice and then pass?
 
-## Explore 0.3.0 without installing a worker
+[Open the interactive comparison](https://hatcher.host/opensource/ci/demo.html) with 24 synthetic runs. For **web**, compare attempt 2 with 3 to see the review change. Choose **worker** for opposite outcomes with identical recorded inputs, or **parser** for a different image, toolchain and dependency tree. Expand any short hash to read it in full.
+
+[![Three recorded inputs differ between a passing and a failing attempt on the same parser revision](comparison.png)](https://hatcher.host/opensource/ci/demo.html)
+
+**Compare attempts** groups retained runs by project, branch identity, PR number when present and full commit. It starts with the latest pair. Pick any earlier and later run within that group. The comparison uses all retained attempts independently of the table filters. Attempt numbers are relative to that retained history. A matching fingerprint cannot prove flakiness. Timing, CPU pressure or other unmeasured inputs could still explain the result.
+
+## Explore without installing a worker
 
 On Linux, use Python 3.10+ and a new output directory. Both commands work without sudo.
 
@@ -28,6 +34,23 @@ Open `sample-ci/index.html` offline to explore 24 synthetic runs. The demo reads
 On the [live dashboard](https://hatcher.host/opensource/ci/), follow a PR number or commit, filter by project, result and inclusive UTC dates, and compare the latest 40 measured test durations. The pass rate counts all matching attempts, including retries. **Mixed** marks a revision with both results in the retained history of the same project and source (branch or PR number). Check the worker logs before diagnosing a flaky test. Infrastructure changes can produce the same pattern.
 
 The table and status cards work without JavaScript. For interactive controls on a site with a strict Content Security Policy, allow only the SHA-256 hash of the generated inline script. Recheck that hash on upgrade.
+
+## What goes into a fingerprint?
+
+Each attempt records the pinned image digest and SHA-256 hashes of the controller and project configuration. A separate offline probe reads Node, npm and Python versions from the same image before the test. It has no checkout and adds up to 20 seconds outside the test duration. Missing measurements appear as dashes. Earlier history stays readable. Only runs with recorded evidence can establish a match.
+
+To attach operator evidence, supply the exact patch you reviewed and, optionally, a stable snapshot of the resolved dependency tree used for the test. For npm this can be the output of **npm ls --all --json** from a trusted matching build. A committed lockfile alone cannot tell you what was installed.
+
+~~~sh
+sudo hatcher-ci attest docs --sha "$COMMIT" --reviewer alex \
+  --diff /trusted/review.patch --tree /trusted/resolved.json \
+  --config-commit "$CONFIG_COMMIT"
+sudo hatcher-ci run docs
+~~~
+
+Use full lowercase commit IDs. Omit **--config-commit** when the configuration has no Git revision. For a PR include **--pr 42** on the attestation and allow the next eligible PR poll. The note applies to this project, source, SHA and policy only. The worker stores the reviewer's declared handle, UTC time and file hashes in private state. It does not keep copies of the files. A new note replaces the current one and previous recorded attempts keep their own copy. This operator record is self-reported and grants no permission to run code. Fork approval still requires the separate approval file below.
+
+The public comparison includes versions, digests and the optional configuration commit ID. It omits reviewer identities, file paths, commands, raw diffs and logs. Only provide a configuration revision you can publish. Protect the worker state and review files. A new controller, configuration, image or review record invalidates the previous successful cache entry.
 
 ## Project configuration
 

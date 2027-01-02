@@ -24,6 +24,8 @@ class Tests(unittest.TestCase):
         self.phases=[]
         def box(phase,script,args,**kw):
             self.phases.append(phase)
+            if phase=='probe':
+                return 'v24.11.0\n11.6.1\n3.11.9\n'
             if phase=='poll':
                 self.assertEqual(args[0],'https://github.com/Example/docs.git')
                 return SHA+'\trefs/heads/main\n'
@@ -137,7 +139,7 @@ class Tests(unittest.TestCase):
         check=self.c['check']
         self.assertTrue(check('docs',False))
         self.assertTrue(check('docs',False))
-        self.assertEqual(self.phases,['poll','fetch','test','poll'])
+        self.assertEqual(self.phases,['poll','fetch','probe','test','poll'])
         self.config.write_text(json.dumps({'branch':'main','test':'node --test'}))
         self.assertTrue(check('docs',False))
         self.assertTrue(check('docs',True))
@@ -401,11 +403,11 @@ class Tests(unittest.TestCase):
             return original(phase,script,args,**kw)
         self.c["run_box"]=box
         self.assertTrue(check("docs",cfg,True))
-        self.assertEqual(self.phases,["fetch","test"])
+        self.assertEqual(self.phases,["fetch","probe","test"])
         self.assertFalse((self.c["STATE"]/"docs.json").exists())
         self.c["run_box"]=lambda *a,**kw:"a"*40+"\trefs/pull/4/head\n"
         self.assertFalse(check("docs",cfg,True))
-        self.assertEqual(self.phases,["fetch","test"])
+        self.assertEqual(self.phases,["fetch","probe","test"])
 
     def test_yaml_subset(self):
         load=self.c["load_config"]
@@ -434,6 +436,85 @@ class Tests(unittest.TestCase):
         notify(path,messages.append)
         self.assertEqual(len(messages),1)
         self.assertNotIn("sensitive",messages[0])
+
+    def test_fingerprints_and_evidence_are_scoped_and_private(self):
+        check=self.c['check']
+        state=self.c['STATE']
+        runs=lambda: self.c['read'](state/'runs/history.json')['runs']
+        self.assertTrue(check('docs',False))
+        first=runs()[0]
+        self.assertEqual(first['inputs']['node'],'v24.11.0')
+        self.assertEqual(first['inputs']['npm'],'11.6.1')
+        self.assertEqual(first['inputs']['python'],'3.11.9')
+        self.assertEqual(first['inputs']['image'],self.c['IMAGE'].split(':')[-1])
+        self.assertTrue(check('docs',True))
+        self.assertEqual(first['fingerprint'],runs()[0]['fingerprint'])
+        diff=self.root/'review.patch'
+        tree=self.root/'tree.json'
+        diff.write_bytes(b'PRIVATE_PATCH')
+        tree.write_bytes(b'PRIVATE_DEPENDENCY')
+        with patch('os.getuid',return_value=0),patch('os.umask'),patch('sys.argv',
+                ['hatcher-ci','attest','docs','--sha',SHA,'--reviewer','PrivateUser',
+                 '--diff',str(diff),'--tree',str(tree),'--config-commit','d'*40]):
+            self.c['main']()
+        self.assertTrue(check('docs',False))
+        self.assertEqual(len(runs()),3)
+        current=runs()[0]
+        self.assertNotEqual(first['fingerprint'],current['fingerprint'])
+        self.assertEqual(current['review']['reviewer'],'PrivateUser')
+        self.assertEqual(current['inputs']['tree'],self.c['digest'](tree.read_bytes()))
+        self.assertEqual(current['inputs']['diff'],self.c['digest'](diff.read_bytes()))
+        self.assertEqual(current['inputs']['config_commit'],'d'*40)
+        self.assertTrue(check('docs',False))
+        self.assertEqual(len(runs()),3)
+        cfg=self.c['read'](self.config)
+        for config,sha,pr in [(cfg,SHA,1),(cfg,'c'*40,None),({**cfg,'test':'new'},SHA,None)]:
+            inputs,note=self.c['inputs_for']('docs',config,sha,pr)
+            self.assertFalse(note)
+            self.assertNotIn('tree',inputs)
+        self.c['dashboard'](self.root,['docs'])
+        page=(self.root/'index.html').read_text()
+        self.assertIn('Compare attempts',page)
+        self.assertIn(current['inputs']['diff'],page)
+        for text in ['PrivateUser','PRIVATE_PATCH','PRIVATE_DEPENDENCY','npm test','reviewed_at']:
+            self.assertNotIn(text,page)
+
+    def test_attestation_never_grants_fork_permission(self):
+        cfg={'branch':'main','test':'npm test','pull_requests':'reviewed'}
+        self.config.write_text(json.dumps(cfg))
+        self.c['list_pulls']=lambda *args:[[4,SHA,'outside/docs']]
+        attest=self.c['attest']
+        attest('docs',SHA,4,'alice',self.config,None)
+        self.assertTrue(self.c['check_pulls']('docs',cfg,True))
+        self.assertFalse(self.phases)
+        for sha,pr in [('bad',4),(SHA,0),(SHA,-1)]:
+            with self.assertRaises(SystemExit):
+                attest('docs',sha,pr,'alice',self.config,None)
+
+    def test_probe_failure_and_invalid_fields(self):
+        with patch.dict(self.c,run_box=lambda *a,**k:'v24.0.0\nPRIVATE\n3.11.0'):
+            self.assertEqual(self.c['tool_versions']('docs'),{'node':'v24.0.0','python':'3.11.0'})
+        with patch.dict(self.c,run_box=unittest.mock.Mock(side_effect=RuntimeError('offline'))):
+            self.assertEqual(self.c['tool_versions']('docs'),{})
+        self.assertEqual(self.c['public_inputs']({'inputs':{'node':'<script>','config':'secret','private':'x'}}),{})
+
+    def test_compare_scopes_to_project_source_and_full_commit(self):
+        history=self.c['STATE']/'runs/history.json'
+        history.parent.mkdir()
+        run=dict(project='docs',sha=SHA,pr=None,result='FAIL',source_id='one',
+                 time='2027-01-01T00:00:00Z',inputs={'node':'v24.0.0'})
+        rows=[run,dict(run,pr=5),dict(run,source_id='two'),dict(run,sha=SHA[:-1]+'1'),
+              dict(run,project='separate'),dict(run,project='separate')]
+        def render():
+            self.c['save'](history,{'runs':rows})
+            self.c['dashboard'](self.root,['docs'])
+            return (self.root/'index.html').read_text()
+        self.assertNotIn('id="compare"',render())
+        rows.append(dict(run,result='PASS',inputs={}))
+        page=render()
+        self.assertIn('id="compare"',page)
+        self.assertNotIn('separate',page)
+        self.assertEqual(page.count('<mark>Mixed</mark>'),2)
 
     def test_demo_preserves_existing_output_directory_with_user_files(self):
         dest = self.root/'existing'
