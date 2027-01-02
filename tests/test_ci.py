@@ -113,6 +113,26 @@ class Tests(unittest.TestCase):
         self.assertIn('MISSING Docker socket',output.getvalue())
         self.assertFalse(list(self.c['STATE'].iterdir()))
 
+    def test_doctor_reports_missing_cli_even_with_socket(self):
+        missing = self.root/'missing-docker'
+        self.c['DOCKER'] = str(missing)
+        self.c['OWNER_FILE'].unlink()
+        with (
+            patch('os.getuid', return_value=1000),
+            patch('sys.argv', ['hatcher-ci', 'doctor']),
+            patch('subprocess.run', side_effect=AssertionError) as run,
+            patch.object(Path, 'is_socket', return_value=True),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.c['main']()
+        self.assertEqual(exc.exception.code, 1)
+        self.assertIn('MISSING Docker CLI', output.getvalue().splitlines())
+        self.assertIn('OK Docker socket', output.getvalue().splitlines())
+        run.assert_not_called()
+        self.assertFalse(list(self.c['STATE'].iterdir()))
+        self.assertEqual(self.phases, [])
+
     def test_exact_commit_skips_then_rechecks(self):
         check=self.c['check']
         self.assertTrue(check('docs',False))
