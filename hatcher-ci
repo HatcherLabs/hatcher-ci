@@ -167,16 +167,102 @@ def badge(result):
             f'<text x="46" y="15">Hatcher CI</text><text x="123" y="15">{result}</text></g></svg>')
 
 
-def dashboard(dest,projects):
+def doctor():
+    """Report local prerequisites without contacting a daemon or loading state."""
+    checks = [
+        ('Linux', sys.platform.startswith('linux')),
+        ('Python 3.10+', sys.version_info >= (3, 10)),
+        ('Docker CLI', Path(DOCKER).is_file() and os.access(DOCKER, os.X_OK)),
+        ('Docker socket', Path('/run/docker.sock').is_socket()),
+        ('cgroup v2', Path('/sys/fs/cgroup/cgroup.controllers').is_file()),
+        ('systemd runtime', Path('/run/systemd/system').is_dir()),
+    ]
+    for name, ok in checks:
+        print('OK' if ok else 'MISSING', name)
+    return all(ok for _, ok in checks)
+
+
+def demo(dest):
+    if dest.exists() or dest.is_symlink():
+        sys.exit('Choose a new directory for the demo')
+    dest.mkdir(parents=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp)
+        (source / 'runs').mkdir()
+        runs = []
+        projects = ['parser', 'web', 'worker']
+        for i in range(24):
+            project = projects[i % 3]
+            sha = f'{(1 if i == 4 else i):040x}'
+            result = 'FAIL' if i in (2, 4, 9, 17) else 'PASS'
+            run = dict(project=project, sha=sha, result=result,
+                       time=f'2026-03-{24-i:02d}T12:00:00Z',
+                       pr=42 if project == 'web' else None,
+                       duration_seconds=1.5 + (i*7 % 13) / 2)
+            runs.append(run)
+            if i < len(projects):
+                save(source / (project+'.json'), run)
+        save(source / 'runs' / 'history.json', {'runs': runs})
+        dashboard(dest, projects, demo_source=source)
+
+
+DASHBOARD_JS = """(() => {
+  const panel = document.querySelector('#filters');
+  const rows = [...document.querySelectorAll('tbody tr')];
+  const chart = document.querySelector('#trend');
+  function refresh() {
+    const {project, result, start, end} = panel.elements;
+    const visible = rows.filter(row => {
+      const c = row.cells, day = row.dataset.day;
+      row.hidden = Boolean((project.value && project.value !== c[1].textContent) ||
+        (result.value && result.value !== c[4].textContent) ||
+        (start.value && (!day || day < start.value)) ||
+        (end.value && (!day || day > end.value)));
+      return !row.hidden;
+    });
+    const pass = visible.filter(row => row.cells[4].textContent === 'PASS').length;
+    const count = visible.length;
+    const mixed = new Set(visible.map(row => row.dataset.mixed).filter(Boolean));
+    document.querySelector('#stats').textContent = count
+      ? count + ' runs · ' + (100 * pass / count).toFixed(1) + '% passed · ' + mixed.size + ' revisions with mixed results in history'
+      : 'No matching runs';
+    const timed = visible.filter(row => row.dataset.seconds !== '').slice(0, 40).reverse();
+    const peak = Math.max(.01, ...timed.map(row => Number(row.dataset.seconds)));
+    chart.replaceChildren();
+    for (const row of timed) {
+      const bar = document.createElement('span');
+      bar.className = row.cells[4].textContent;
+      bar.style.height = Math.max(3, 100 * Number(row.dataset.seconds) / peak) + '%';
+      bar.title = [0,1,4,5].map(i => row.cells[i].textContent).join(' · ');
+      chart.append(bar);
+    }
+    chart.hidden = !timed.length;
+    document.querySelector('#scale').textContent = timed.length
+      ? 'Test duration · last ' + timed.length + ' timed runs, oldest first · peak ' + peak.toFixed(2) + ' s'
+      : 'No recorded durations';
+  }
+  panel.addEventListener('input', refresh);
+  panel.addEventListener('reset', () => setTimeout(refresh, 0));
+  panel.addEventListener('submit', event => event.preventDefault());
+  panel.hidden = false;
+  refresh();
+})();"""
+
+
+def dashboard(dest,projects,*,demo_source=None):
     import html
     dest.mkdir(parents=True,exist_ok=True)
-    owner_name=owner()
+    synthetic = demo_source is not None
+    source = demo_source if synthetic else STATE
+    owner_name = 'Example' if synthetic else owner()
     def output(name,body):
         write(dest/name,body)
         os.chmod(dest/name,0o644)
     def link(project,sha):
         if not re.fullmatch("[a-f0-9]{40}",sha or ""):
             return "—"
+        if synthetic:
+            return sha[-9:]
         return f'<a href="https://github.com/{owner_name}/{project}/commit/{sha}">{sha[:9]}</a>'
     def time_element(value):
         # Require a full timestamp so a date alone never implies midnight.
@@ -199,21 +285,43 @@ def dashboard(dest,projects):
     cards=[]
     for project in sorted(set(projects)):
         check_name(project)
-        receipt=read(STATE/(project+".json"))
+        receipt=read(source/(project+".json"))
         status=receipt.get("result","PENDING")
         output(project+".svg",badge(status))
-        cards.append(f'<section><h2>{project}</h2><img src="{project}.svg" alt="{status}"> {link(project,receipt.get("sha"))}</section>')
+        icon = badge(status) if synthetic else f'<img src="{project}.svg" alt="{status}">'
+        cards.append(f'<section><h2>{project}</h2>{icon} {link(project,receipt.get("sha"))}</section>')
+    history = read(source/"runs"/"history.json").get("runs",[])
+    outcomes = {}
+    def revision(run):
+        return run["project"], run.get("pr"), run.get("sha")
+    for run in history:
+        if run["project"] in projects and re.fullmatch('[a-f0-9]{40}',run.get('sha') or ''):
+            outcomes.setdefault(revision(run),set()).add(run["result"])
+    mixed = {key: i for i,(key,results) in enumerate(outcomes.items(),1)
+             if {'PASS','FAIL'} <= results}
+    options = ''.join(f'<option>{name}</option>' for name in sorted(set(projects)))
     rows=[]
-    for run in read(STATE/"runs"/"history.json").get("runs",[]):
+    for run in history:
         project=run["project"]
         if project not in projects:
             continue
-        label="PR #"+str(int(run["pr"])) if run.get("pr") else "Branch"
+        label = "Branch"
+        if run.get("pr"):
+            number = int(run["pr"])
+            label = f'PR #{number}'
+            if not synthetic:
+                label = f'<a href="https://github.com/{owner_name}/{project}/pull/{number}">{label}</a>'
+        marker = mixed.get(revision(run), '')
+        if marker:
+            label += ' <mark>Mixed</mark>'
         state=html.escape(run["result"])
         date=time_element(run["time"])
         elapsed=run.get("duration_seconds")
         duration="—" if elapsed is None else f"{elapsed:.2f} s"
-        rows.append(f'<tr><td>{date}</td><td>{project}</td><td>{label}</td><td>{link(project,run["sha"])}</td><td class="{state}">{state}</td><td>{duration}</td></tr>')
+        day = re.search(r'(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}',date)
+        key = day.group(1) if day else ''
+        seconds = '' if elapsed is None else f'{elapsed:.2f}'
+        rows.append(f'<tr data-day="{key}" data-seconds="{seconds}" data-mixed="{marker}"><td>{date}</td><td>{project}</td><td>{label}</td><td>{link(project,run["sha"])}</td><td class="{state}">{state}</td><td>{duration}</td></tr>')
     empty_message = "<p>No completed runs yet.</p>" if not rows else ""
     output("index.html",f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Hatcher CI · {owner_name}</title>
@@ -222,11 +330,27 @@ h1{{font-size:clamp(34px,6vw,62px);letter-spacing:-.05em;margin:.2em 0}}h2{{font
 main{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:32px 0}}
 section,div{{background:white;border:1px solid #d5e0e2;border-radius:12px;padding:20px;overflow:auto}}
 img{{vertical-align:middle;display:block;margin-bottom:12px}}table{{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}}
-td,th{{padding:10px;border-bottom:1px solid #e4ebed;font-variant-numeric:tabular-nums}}.PASS{{color:#126759}}.FAIL{{color:#ac222c}}</style>
-<header><strong>{owner_name} / Linux</strong><h1>Hatcher CI</h1>Latest branch checks · Updated {time_element(now())} UTC</header>
-<main>{''.join(cards)}</main><h2>Run history</h2><div tabindex="0" role="region" aria-label="Recent runs">
+td,th{{padding:10px;border-bottom:1px solid #e4ebed;font-variant-numeric:tabular-nums}}.PASS{{color:#126759}}.FAIL{{color:#ac222c}}form:not([hidden]),aside:not([hidden]){{display:flex;align-items:end;gap:12px;flex-wrap:wrap}}
+input,select,button{{display:block;font:inherit;border:1px solid #acbfc3;background:white;color:inherit;border-radius:6px;padding:6px 10px;min-height:40px;box-sizing:border-box}}
+button{{background:#126759;color:white;cursor:pointer}}#stats{{font-weight:600}}
+#trend:not([hidden]){{height:76px;margin:10px 0 24px;gap:4px;flex-wrap:nowrap;border-bottom:1px solid #acbfc3}}
+#trend span{{flex:1;max-width:32px;background:currentColor;border-radius:3px 3px 0 0}}
+mark{{background:#fff0c8;color:#654600;padding:2px 6px;border-radius:4px}}
+</style>
+<header><strong>{owner_name} / Linux</strong><h1>Hatcher CI{' · Sample data' if synthetic else ''}</h1>Latest branch checks · Updated {time_element(now())} UTC</header>
+<main>{''.join(cards)}</main><h2>Run history</h2>
+<form id="filters" hidden>
+<label>Project<select name="project"><option value="">All projects</option>{options}</select></label>
+<label>Result<select name="result"><option value="">All results</option><option>PASS</option><option>FAIL</option></select></label>
+<label>From (UTC)<input type="date" name="start"></label>
+<label>Through (UTC)<input type="date" name="end"></label>
+<button type="reset">Reset</button>
+</form>
+<p id="stats" role="status"></p><small id="scale"></small><aside id="trend" aria-hidden="true" hidden></aside>
+<div tabindex="0" role="region" aria-label="Recent runs">
 <table><thead><tr><th>Finished (UTC)</th><th>Project</th><th>Source</th><th>Commit</th><th>Result</th><th>Duration</th></tr></thead>
-<tbody>{''.join(rows)}</tbody></table>{empty_message}</div><p>Only completed attempts are listed. A pass applies to the linked commit.</p></html>""")
+<tbody>{''.join(rows)}</tbody></table>{empty_message}</div><p>Only completed attempts are listed. Mixed means both a pass and a failure for the same project, source and commit in retained history. Infrastructure or configuration changes can also cause this.</p>
+<script>{DASHBOARD_JS}</script></html>""")
 
 
 def list_pulls(project,branch):
@@ -369,13 +493,20 @@ def main():
     run=commands.add_parser('run',help='Check one project or all registered projects')
     run.add_argument('project',type=check_name,nargs='?')
     run.add_argument('--force',action='store_true')
+    commands.add_parser('doctor',help='Check local prerequisites without contacting Docker')
+    commands.add_parser('demo',help='Generate an offline sample dashboard').add_argument('--output',type=Path,required=True)
     commands.add_parser('status')
     commands.add_parser('probe')
     commands.add_parser('logs').add_argument('project',type=check_name)
     args=p.parse_args()
-    # Let argparse handle help (including subcommand help) before requiring
-    # elevated privileges. No configuration, state or Docker access happens
-    # until after this guard.
+    if args.command=='doctor':
+        if not doctor():
+            sys.exit(1)
+        return
+    if args.command=='demo':
+        demo(args.output)
+        return
+    # Real configuration, state and Docker access require elevated privileges.
     if os.getuid()!=0:
         sys.exit('Run with sudo')
     os.umask(0o077)

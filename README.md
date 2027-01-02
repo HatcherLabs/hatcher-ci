@@ -14,7 +14,22 @@ No GitHub Actions runner, inbound webhook, database or GitHub credential is need
 
 ![The live dashboard with branch checks and individual run history](demo.gif)
 
-## New in 0.2.0
+## Explore 0.3.0 without installing a worker
+
+On Linux, use Python 3.10+ and a new output directory. Both commands work without sudo.
+
+```sh
+python3 hatcher-ci demo --output ./sample-ci
+python3 hatcher-ci doctor
+```
+
+Open `sample-ci/index.html` offline to explore 24 synthetic runs. The demo reads no worker state and contacts no services. **doctor** checks Linux, Python, the Docker executable and socket, cgroup v2 and systemd. A missing prerequisite returns exit code 1. It does not start Docker or prove that a container can run. Use the existing **probe** on the installed worker to check isolation.
+
+On the [live dashboard](https://hatcher.host/opensource/ci/), follow a PR number or commit, filter by project, result and inclusive UTC dates, and compare the latest 40 measured test durations. The pass rate counts all matching attempts, including retries. **Mixed** marks a revision with both results in the retained history of the same project and source (branch or PR number). Check the worker logs before diagnosing a flaky test. Infrastructure changes can produce the same pattern.
+
+The table and status cards work without JavaScript. For interactive controls on a site with a strict Content Security Policy, allow only the SHA-256 hash of the generated inline script. Recheck that hash on upgrade.
+
+## Project configuration
 
 Review the example [.hatcher-ci.yml](.hatcher-ci.yml) before importing it. Use a trusted operator copy, separate from any PR checkout. Import once with **sudo hatcher-ci add PROJECT --config /trusted/.hatcher-ci.yml**. The importer accepts a flat branch, test and pull_requests mapping with plain or JSON-quoted strings. Use full-line comments. Nested YAML, anchors and multiline values are unsupported. Subsequent edits belong in /etc/hatcher-ci/projects/PROJECT.json.
 

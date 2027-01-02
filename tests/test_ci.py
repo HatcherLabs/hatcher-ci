@@ -66,6 +66,53 @@ class Tests(unittest.TestCase):
                 self.assertEqual(str(exc.exception), 'Run with sudo')
                 self.assertEqual(self.phases, [])
 
+    def test_dashboard_links_pr_and_keeps_branch_and_commit(self):
+        record = dict(sha=SHA, result='PASS')
+        self.c['record_run']('docs', record, 42)
+        self.c['record_run']('docs', record)
+        self.c['dashboard'](self.root, ['docs'])
+        page = (self.root/'index.html').read_text()
+        self.assertIn('<a href="https://github.com/Example/docs/pull/42">PR #42</a>', page)
+        self.assertEqual(page.count('/pull/'), 1)
+        self.assertIn('<td>Branch</td>', page)
+        self.assertEqual(page.count('/Example/docs/commit/'+SHA), 2)
+
+    def test_mixed_results_require_matching_source_project_and_full_sha(self):
+        for project, pr, sha, status in [
+            ('docs',42,SHA,'PASS'), ('docs',42,SHA,'FAIL'),
+            ('docs',None,SHA,'PASS'), ('docs',43,SHA,'PASS'),
+            ('docs',42,'b'*39+'a','PASS'), ('other',42,SHA,'PASS')]:
+            self.c['record_run'](project, dict(sha=sha, result=status), pr)
+        self.c['dashboard'](self.root, ['docs','other'])
+        page = (self.root/'index.html').read_text()
+        self.assertEqual(page.count('<mark>Mixed</mark>'), 2)
+        self.assertEqual(page.count('data-mixed=""'), 4)
+
+    def test_demo_offline_and_no_overwrite(self):
+        dest = self.root/'example'
+        self.c['OWNER_FILE'].unlink()
+        with patch('os.getuid', return_value=1000), patch('sys.argv', ['hatcher-ci','demo','--output',str(dest)]):
+            self.c['main']()
+            page = (dest/'index.html').read_text()
+            self.assertIn('Sample data', page)
+            self.assertNotIn('https://github.com/', page)
+            self.assertNotIn('src=', page)
+            self.assertEqual(page.count('data-day='), 24)
+            with self.assertRaisesRegex(SystemExit, 'new directory'):
+                self.c['main']()
+        self.assertFalse(list(self.c['STATE'].iterdir()))
+        self.assertEqual(self.phases, [])
+
+    def test_doctor_is_read_only_without_root(self):
+        self.c['OWNER_FILE'].unlink()
+        with patch('os.getuid',return_value=1000), patch('sys.argv',['hatcher-ci','doctor']), \
+             patch('subprocess.run',side_effect=AssertionError), patch.object(Path,'is_socket',return_value=False), \
+             contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
+            self.c['main']()
+        self.assertEqual(exc.exception.code, 1)
+        self.assertIn('MISSING Docker socket',output.getvalue())
+        self.assertFalse(list(self.c['STATE'].iterdir()))
+
     def test_exact_commit_skips_then_rechecks(self):
         check=self.c['check']
         self.assertTrue(check('docs',False))
